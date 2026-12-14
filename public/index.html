@@ -1,0 +1,760 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RoadGuard AI — Count Once & Ignore Same Person</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <style>
+    body { background: #090d16; color: #e2e8f0; font-family: system-ui, -apple-system, sans-serif; }
+    .glass { background: rgba(17, 24, 39, 0.85); backdrop-filter: blur(12px); border: 1px solid rgba(255,255,255,0.08); }
+    @keyframes scanline { 0% { top: 0%; } 100% { top: 100%; } }
+    .scanner-line { position: absolute; left: 0; width: 100%; height: 2px; background: linear-gradient(90deg, transparent, #38bdf8, transparent); box-shadow: 0 0 12px #38bdf8; animation: scanline 2.5s linear infinite; }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <header class="glass px-5 py-3 flex flex-wrap items-center justify-between gap-3 sticky top-0 z-50">
+    <div class="flex items-center gap-3">
+      <div class="w-9 h-9 rounded-lg bg-sky-500/20 border border-sky-400/40 flex items-center justify-center text-sky-400 font-bold">AI</div>
+      <div>
+        <h1 class="text-base font-semibold tracking-wide text-white">RoadGuard AI</h1>
+        <p class="text-xs text-slate-400">Count Once Full Body • Ignore Same Person • Holes & Signs</p>
+      </div>
+    </div>
+
+    <div class="flex flex-wrap items-center gap-2">
+      <span id="gpsBadge" class="text-xs px-3 py-1.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700">GPS: 30.1575, 71.5249</span>
+
+      <select id="speedSelect" class="px-3 py-2 rounded-lg bg-slate-800 text-slate-200 border border-slate-700 text-sm">
+        <option value="0.5" selected>Slow-Mo (0.5x)</option>
+        <option value="0.75">Slow (0.75x)</option>
+        <option value="1">Normal (1x)</option>
+      </select>
+
+      <label class="px-3.5 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm cursor-pointer transition">
+        Upload Video
+        <input id="videoInput" type="file" accept="video/*" class="hidden" />
+      </label>
+
+      <button id="cameraBtn" class="px-3.5 py-2 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-white font-semibold text-sm cursor-pointer transition">
+        Live Camera
+      </button>
+
+      <button id="scanToggleBtn" disabled class="px-3.5 py-2 rounded-lg bg-slate-700 text-slate-300 font-semibold text-sm transition">
+        Start Scan
+      </button>
+
+      <button id="deepSweepBtn" disabled class="px-3.5 py-2 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-400/40 font-semibold text-sm transition">
+        Deep Sweep
+      </button>
+
+      <button id="resetBtn" class="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold text-sm transition">
+        Reset
+      </button>
+    </div>
+  </header>
+
+  <main class="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-5 p-5 max-w-[1650px] w-full mx-auto">
+    <section class="lg:col-span-8 glass rounded-2xl p-4 flex flex-col">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <span id="fileNameLabel" class="text-xs uppercase tracking-wider text-slate-400 font-semibold">No Source Selected</span>
+        <div class="flex items-center gap-3">
+          <span id="apiDebug" class="text-xs text-slate-400">Rule: Count Once & Ignore</span>
+          <span id="statusDot" class="text-xs text-amber-400">● Idle</span>
+        </div>
+      </div>
+
+      <div id="stageBox" class="relative w-full aspect-video bg-black rounded-xl overflow-hidden border border-slate-800 flex items-center justify-center">
+        <video id="video" class="w-full h-full object-contain" controls playsinline></video>
+        <canvas id="overlay" class="absolute inset-0 w-full h-full pointer-events-none"></canvas>
+        <div id="scanBar" class="scanner-line hidden"></div>
+        <p id="emptyHint" class="text-slate-500 text-sm pointer-events-none text-center px-4">
+          "Upload Video" se video chunein ya "Live Camera" on karein (har banda sirf 1 baar full body ke saath count hoga)
+        </p>
+      </div>
+
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-4">
+        <div class="bg-slate-900/90 p-3 rounded-xl border border-slate-800">
+          <p class="text-xs text-slate-400">Total Counted Bande</p>
+          <p id="totalPeopleCount" class="text-2xl font-bold text-sky-400 mt-1">0</p>
+          <p id="framePeopleSub" class="text-[11px] text-slate-500 mt-0.5">Frame Detections: 0</p>
+        </div>
+        <div class="bg-slate-900/90 p-3 rounded-xl border border-slate-800">
+          <p class="text-xs text-slate-400">Holes / Damage</p>
+          <p id="totalCount" class="text-2xl font-bold text-white mt-1">0</p>
+          <p id="criticalSub" class="text-[11px] text-rose-400 mt-0.5">Critical: 0</p>
+        </div>
+        <div class="bg-slate-900/90 p-3 rounded-xl border border-slate-800">
+          <p class="text-xs text-slate-400">Traffic Signs</p>
+          <p id="totalSignsCount" class="text-2xl font-bold text-amber-300 mt-1">0</p>
+        </div>
+        <div class="bg-slate-900/90 p-3 rounded-xl border border-slate-800">
+          <p class="text-xs text-slate-400">Road Condition</p>
+          <p id="roadHealth" class="text-2xl font-bold text-emerald-400 mt-1">Good</p>
+        </div>
+      </div>
+
+      <div class="mt-4 bg-slate-900/90 p-4 rounded-xl border border-slate-800">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+          <div>
+            <span class="text-xs uppercase tracking-wider text-slate-400 font-semibold">Scan Activity Meter</span>
+            <span id="meterPhaseBadge" class="ml-2 text-[11px] px-2 py-0.5 rounded bg-slate-800 text-slate-300">During Scan (Live)</span>
+          </div>
+          <span id="trafficMeterLabel" class="text-sm font-bold text-emerald-400">Normal (10%)</span>
+        </div>
+        <div class="w-full h-3 bg-slate-800 rounded-full overflow-hidden">
+          <div id="trafficMeterBar" class="h-full bg-emerald-400 transition-all duration-300" style="width: 10%;"></div>
+        </div>
+        <p id="postSummaryText" class="text-xs text-slate-400 mt-2.5">
+          Jis bande par full body box fix ho jaye, usko dobara count nahi kiya jata—face ya body ke alag parts ignore honge.
+        </p>
+      </div>
+    </section>
+
+    <aside class="lg:col-span-4 flex flex-col gap-5">
+      <div class="glass rounded-2xl p-4">
+        <div class="flex items-center justify-between mb-2">
+          <h2 class="text-xs uppercase tracking-wider text-slate-400 font-semibold">Saved Bande (Counted Once)</h2>
+          <span id="peopleBadge" class="text-xs px-2 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-400/30">0 Saved</span>
+        </div>
+        <div id="peopleList" class="space-y-2 overflow-y-auto max-h-[175px] pr-1 text-sm">
+          <p class="text-slate-500 text-xs">Har naya banda full body pic ke saath sirf 1 baar save hoga.</p>
+        </div>
+      </div>
+
+      <div class="glass rounded-2xl p-4 flex-1 flex flex-col">
+        <div class="flex items-center justify-between mb-2">
+          <h2 class="text-xs uppercase tracking-wider text-slate-400 font-semibold">Detected Holes & Evidence Pics</h2>
+          <span id="holesBadge" class="text-xs px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-400/30">0 Saved</span>
+        </div>
+        <div id="logList" class="space-y-2.5 overflow-y-auto max-h-[205px] pr-1 text-sm">
+          <p class="text-slate-500 text-xs">Hole/damage detect hone par cropped pic yahan aayegi.</p>
+        </div>
+      </div>
+
+      <div class="glass rounded-2xl p-4">
+        <h2 class="text-xs uppercase tracking-wider text-slate-400 font-semibold mb-2">Live Location Map</h2>
+        <div id="map" class="h-36 rounded-xl overflow-hidden border border-slate-800"></div>
+      </div>
+    </aside>
+  </main>
+
+  <canvas id="captureCanvas" class="hidden"></canvas>
+  <canvas id="cropCanvas" class="hidden"></canvas>
+
+  <script>
+    const video = document.getElementById("video");
+    const videoInput = document.getElementById("videoInput");
+    const cameraBtn = document.getElementById("cameraBtn");
+    const speedSelect = document.getElementById("speedSelect");
+    const scanToggleBtn = document.getElementById("scanToggleBtn");
+    const deepSweepBtn = document.getElementById("deepSweepBtn");
+    const resetBtn = document.getElementById("resetBtn");
+    const fileNameLabel = document.getElementById("fileNameLabel");
+    const apiDebug = document.getElementById("apiDebug");
+    const emptyHint = document.getElementById("emptyHint");
+    const stageBox = document.getElementById("stageBox");
+    const overlay = document.getElementById("overlay");
+    const ctx = overlay.getContext("2d");
+    const capture = document.getElementById("captureCanvas");
+    const capCtx = capture.getContext("2d");
+    const cropCanvas = document.getElementById("cropCanvas");
+    const cropCtx = cropCanvas.getContext("2d");
+    const scanBar = document.getElementById("scanBar");
+    const statusDot = document.getElementById("statusDot");
+    const logList = document.getElementById("logList");
+    const peopleListEl = document.getElementById("peopleList");
+
+    let mode = "none";
+    let cameraStream = null;
+    let scanning = false, sweeping = false, timer = null, busy = false;
+    let totalHoles = 0, criticalHoles = 0, totalSigns = 0;
+    let coords = { lat: 30.1575, lng: 71.5249 };
+
+    // Locked full-body records: once a person is counted & locked, ignore future face/body duplicates
+    const lockedPeople = [];
+    let nextPersonNumber = 1;
+    let recentHoleCenters = [];
+
+    let activePeopleBoxes = [];
+    let activeSignBoxes = [];
+    let activeHoleBoxes = [];
+    let cursorPos = { x: 0, y: 0, initialized: false };
+    let cursorTargetIdx = 0;
+    let lastCursorSwitch = 0;
+
+    const map = L.map("map").setView([coords.lat, coords.lng], 14);
+    L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png").addTo(map);
+
+    if (navigator.geolocation) {
+      navigator.geolocation.watchPosition(pos => {
+        coords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+        document.getElementById("gpsBadge").textContent = `GPS: ${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)}`;
+        map.setView([coords.lat, coords.lng], 15);
+      }, () => {});
+    }
+
+    function syncCaptureSize() {
+      const vw = video.videoWidth || 1280;
+      const vh = video.videoHeight || 720;
+      const maxDim = 1280;
+      const scale = Math.min(1, maxDim / Math.max(vw, vh));
+      capture.width = Math.max(1, Math.round(vw * scale));
+      capture.height = Math.max(1, Math.round(vh * scale));
+    }
+
+    function applyPlaybackSpeed() {
+      video.playbackRate = mode === "video" ? parseFloat(speedSelect.value || "0.5") : 1.0;
+    }
+
+    speedSelect.addEventListener("change", applyPlaybackSpeed);
+    video.addEventListener("loadedmetadata", () => {
+      syncCaptureSize();
+      applyPlaybackSpeed();
+    });
+    video.addEventListener("play", applyPlaybackSpeed);
+
+    function stopCameraStream() {
+      if (cameraStream) {
+        cameraStream.getTracks().forEach(t => t.stop());
+        cameraStream = null;
+      }
+    }
+
+    function updateActivityMeter(isFinal = false) {
+      const bar = document.getElementById("trafficMeterBar");
+      const label = document.getElementById("trafficMeterLabel");
+      const phase = document.getElementById("meterPhaseBadge");
+
+      phase.textContent = isFinal ? "After Scan (Final)" : "During Scan (Live)";
+      phase.className = isFinal
+        ? "ml-2 text-[11px] px-2 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-400/30"
+        : "ml-2 text-[11px] px-2 py-0.5 rounded bg-slate-800 text-slate-300";
+
+      const score = lockedPeople.length * 14 + totalHoles * 10;
+      const pct = Math.min(100, Math.max(10, score));
+      bar.style.width = `${pct}%`;
+
+      if (pct >= 70) {
+        label.textContent = `High (${pct}%)`;
+        label.className = "text-sm font-bold text-rose-400";
+        bar.className = "h-full bg-rose-500 transition-all duration-300";
+      } else if (pct >= 30) {
+        label.textContent = `Medium (${pct}%)`;
+        label.className = "text-sm font-bold text-amber-400";
+        bar.className = "h-full bg-amber-400 transition-all duration-300";
+      } else {
+        label.textContent = `Normal (${pct}%)`;
+        label.className = "text-sm font-bold text-emerald-400";
+        bar.className = "h-full bg-emerald-400 transition-all duration-300";
+      }
+    }
+
+    async function resetAllCounts() {
+      sweeping = false;
+      lockedPeople.length = 0;
+      nextPersonNumber = 1;
+      totalHoles = 0;
+      criticalHoles = 0;
+      totalSigns = 0;
+      recentHoleCenters = [];
+      activePeopleBoxes = [];
+      activeSignBoxes = [];
+      activeHoleBoxes = [];
+      cursorPos.initialized = false;
+
+      document.getElementById("totalPeopleCount").textContent = "0";
+      document.getElementById("framePeopleSub").textContent = "Frame Detections: 0";
+      document.getElementById("peopleBadge").textContent = "0 Saved";
+      document.getElementById("totalSignsCount").textContent = "0";
+      document.getElementById("totalCount").textContent = "0";
+      document.getElementById("criticalSub").textContent = "Critical: 0";
+      document.getElementById("holesBadge").textContent = "0 Saved";
+
+      const healthEl = document.getElementById("roadHealth");
+      healthEl.textContent = "Good";
+      healthEl.className = "text-2xl font-bold text-emerald-400 mt-1";
+
+      updateActivityMeter(false);
+      document.getElementById("postSummaryText").textContent =
+        "Jis bande par full body box fix ho jaye, usko dobara count nahi kiya jata—face ya body ke alag parts ignore honge.";
+
+      peopleListEl.innerHTML = `<p class="text-slate-500 text-xs">Har naya banda full body pic ke saath sirf 1 baar save hoga.</p>`;
+      logList.innerHTML = `<p class="text-slate-500 text-xs">Hole/damage detect hone par cropped pic yahan aayegi.</p>`;
+      ctx.clearRect(0, 0, overlay.width, overlay.height);
+
+      try { await fetch("/api/reset", { method: "POST" }); } catch (_) {}
+    }
+
+    resetBtn.addEventListener("click", resetAllCounts);
+
+    videoInput.addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      stopScanning();
+      stopCameraStream();
+      await resetAllCounts();
+
+      mode = "video";
+      video.srcObject = null;
+      video.src = URL.createObjectURL(file);
+      video.load();
+      fileNameLabel.textContent = `Video: ${file.name}`;
+      emptyHint.classList.add("hidden");
+      scanToggleBtn.disabled = false;
+      deepSweepBtn.disabled = false;
+      scanToggleBtn.className = "px-3.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm cursor-pointer transition";
+      statusDot.textContent = "● Video Ready";
+      statusDot.className = "text-xs text-sky-400";
+    });
+
+    cameraBtn.addEventListener("click", async () => {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        apiDebug.textContent = "Camera API available nahi hai (HTTPS ya localhost use karein)";
+        apiDebug.className = "text-xs text-rose-400";
+        return;
+      }
+      try {
+        stopScanning();
+        stopCameraStream();
+        await resetAllCounts();
+
+        cameraStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: "environment" } },
+          audio: false,
+        });
+        mode = "camera";
+        video.src = "";
+        video.srcObject = cameraStream;
+        await video.play();
+        syncCaptureSize();
+
+        fileNameLabel.textContent = "Live Camera Stream";
+        emptyHint.classList.add("hidden");
+        scanToggleBtn.disabled = false;
+        scanToggleBtn.className = "px-3.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm cursor-pointer transition";
+        statusDot.textContent = "● Camera On";
+        statusDot.className = "text-xs text-indigo-400";
+        startScanning();
+      } catch (err) {
+        apiDebug.textContent = `Camera Err: ${err.message}`;
+        apiDebug.className = "text-xs text-rose-400";
+      }
+    });
+
+    function startScanning() {
+      if (mode === "none") return;
+      if (mode === "video") {
+        if (!video.src) return;
+        if (video.ended) video.currentTime = 0;
+        applyPlaybackSpeed();
+        video.play();
+      }
+      syncCaptureSize();
+      scanning = true;
+      scanToggleBtn.textContent = "Stop Scan";
+      scanToggleBtn.className = "px-3.5 py-2 rounded-lg bg-rose-500 hover:bg-rose-400 text-white font-semibold text-sm cursor-pointer transition";
+      scanBar.classList.remove("hidden");
+      statusDot.textContent = mode === "camera" ? "● Live Scan" : `● Scanning (${video.playbackRate}x)`;
+      statusDot.className = "text-xs text-emerald-400";
+      timer = setInterval(() => runDetection(false), 350);
+    }
+
+    function stopScanning() {
+      clearInterval(timer);
+      timer = null;
+      scanning = false;
+      sweeping = false;
+      scanBar.classList.add("hidden");
+      if (mode !== "none") {
+        scanToggleBtn.textContent = "Start Scan";
+        scanToggleBtn.className = "px-3.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm cursor-pointer transition";
+        statusDot.textContent = "● Paused";
+        statusDot.className = "text-xs text-amber-400";
+      }
+    }
+
+    scanToggleBtn.addEventListener("click", () => {
+      if (!scanning) startScanning();
+      else stopScanning();
+    });
+
+    deepSweepBtn.addEventListener("click", async () => {
+      if (mode !== "video" || !video.src || !Number.isFinite(video.duration) || video.duration <= 0) return;
+      stopScanning();
+      sweeping = true;
+      video.pause();
+      scanBar.classList.remove("hidden");
+      statusDot.textContent = "● Deep Sweep Running...";
+      statusDot.className = "text-xs text-amber-300";
+
+      const stepSec = Math.max(0.25, video.duration / 36);
+      for (let t = 0; t <= video.duration && sweeping; t += stepSec) {
+        video.currentTime = Math.min(video.duration, t);
+        await new Promise(resolve => {
+          const onSeeked = () => {
+            video.removeEventListener("seeked", onSeeked);
+            resolve();
+          };
+          video.addEventListener("seeked", onSeeked);
+        });
+        await runDetection(true);
+      }
+
+      sweeping = false;
+      scanBar.classList.add("hidden");
+      updateActivityMeter(true);
+      statusDot.textContent = "● Sweep Complete";
+      statusDot.className = "text-xs text-sky-400";
+      document.getElementById("postSummaryText").textContent =
+        `Post-Scan Summary → Counted Bande: ${lockedPeople.length} | Holes: ${totalHoles} | Signs: ${totalSigns}`;
+    });
+
+    video.addEventListener("ended", () => {
+      if (sweeping) return;
+      stopScanning();
+      updateActivityMeter(true);
+      statusDot.textContent = "● Completed";
+      statusDot.className = "text-xs text-sky-400";
+      document.getElementById("postSummaryText").textContent =
+        `Post-Scan Summary → Counted Bande: ${lockedPeople.length} | Holes: ${totalHoles} | Signs: ${totalSigns}`;
+    });
+
+    function cropRegionPic(bx1, by1, bx2, by2, pad = 16) {
+      const sx = Math.max(0, Math.floor(bx1 - pad));
+      const sy = Math.max(0, Math.floor(by1 - pad));
+      const ex = Math.min(capture.width, Math.ceil(bx2 + pad));
+      const ey = Math.min(capture.height, Math.ceil(by2 + pad));
+      const sw = Math.max(24, ex - sx);
+      const sh = Math.max(24, ey - sy);
+
+      cropCanvas.width = sw;
+      cropCanvas.height = sh;
+      cropCtx.clearRect(0, 0, sw, sh);
+      cropCtx.drawImage(capture, sx, sy, sw, sh, 0, 0, sw, sh);
+      return cropCanvas.toDataURL("image/jpeg", 0.88);
+    }
+
+    function formatVideoTime(sec) {
+      if (!Number.isFinite(sec)) return "Live";
+      const m = Math.floor(sec / 60);
+      const s = Math.floor(sec % 60).toString().padStart(2, "0");
+      return `${m}:${s}`;
+    }
+
+    // Checks if a new box belongs to an already-counted person (by center, overlap, or containment)
+    function findAlreadyCountedPerson(bx1, by1, bx2, by2) {
+      const cx = (bx1 + bx2) / 2;
+      const cy = (by1 + by2) / 2;
+      const now = Date.now();
+
+      for (const p of lockedPeople) {
+        if (now - p.lastSeen > 15000) continue;
+
+        const [px1, py1, px2, py2] = p.bbox;
+        const pcx = (px1 + px2) / 2;
+        const pcy = (py1 + py2) / 2;
+        const pw = Math.max(20, px2 - px1);
+        const ph = Math.max(20, py2 - py1);
+
+        // 1) Center inside or close to locked body box (handles face-inside-body or re-detected body)
+        const insideExpandedBody =
+          cx >= px1 - pw * 0.25 &&
+          cx <= px2 + pw * 0.25 &&
+          cy >= py1 - ph * 0.25 &&
+          cy <= py2 + ph * 0.25;
+
+        // 2) Distance between centers relative to body size
+        const dist = Math.hypot(cx - pcx, cy - pcy);
+        const maxDist = Math.max(110, Math.min(pw, ph) * 0.9);
+
+        if (insideExpandedBody || dist < maxDist) {
+          return p;
+        }
+      }
+      return null;
+    }
+
+    function processAndSavePeople(peopleList) {
+      document.getElementById("framePeopleSub").textContent = `Frame Detections: ${peopleList.length}`;
+      const now = Date.now();
+      const visibleBoxes = [];
+
+      peopleList.forEach(p => {
+        const [bx1, by1, bx2, by2] = p.bbox;
+        const existing = findAlreadyCountedPerson(bx1, by1, bx2, by2);
+
+        if (existing) {
+          // Already counted person -> update position quietly and ignore re-counting
+          existing.bbox = [bx1, by1, bx2, by2];
+          existing.lastSeen = now;
+          visibleBoxes.push({
+            ...p,
+            displayNum: existing.displayNum,
+            bbox: [bx1, by1, bx2, by2],
+            holdUntil: now + 900,
+          });
+          return;
+        }
+
+        // Brand new person -> count ONCE, save full-body pic once, lock box
+        const displayNum = nextPersonNumber++;
+        const pic = cropRegionPic(bx1, by1, bx2, by2, 16);
+        const vTime = mode === "video" ? formatVideoTime(video.currentTime) : "Camera";
+
+        const newPerson = {
+          displayNum,
+          bbox: [bx1, by1, bx2, by2],
+          lastSeen: now,
+          conf: p.confidence,
+          time: vTime,
+          pic,
+        };
+        lockedPeople.push(newPerson);
+
+        if (peopleListEl.querySelector("p.text-slate-500")) peopleListEl.innerHTML = "";
+        const card = document.createElement("div");
+        card.className = "p-2 rounded-lg bg-slate-900 border border-slate-800 flex gap-2.5 items-center";
+        card.innerHTML = `
+          <img src="${pic}" alt="Banda #${displayNum}" class="w-11 h-11 object-cover rounded-md border border-sky-500/40 shrink-0" />
+          <div class="min-w-0 flex-1">
+            <p class="font-semibold text-sky-300 text-xs">Banda #${displayNum} <span class="text-slate-400 font-normal">(${p.confidence}%)</span></p>
+            <p class="text-[11px] text-slate-400">${vTime} • Counted Once</p>
+          </div>
+        `;
+        peopleListEl.prepend(card);
+
+        visibleBoxes.push({
+          ...p,
+          displayNum,
+          bbox: [bx1, by1, bx2, by2],
+          holdUntil: now + 900,
+        });
+      });
+
+      activePeopleBoxes = visibleBoxes;
+      document.getElementById("totalPeopleCount").textContent = String(lockedPeople.length);
+      document.getElementById("peopleBadge").textContent = `${lockedPeople.length} Saved`;
+    }
+
+    function processAndSaveHoles(holesList) {
+      activeHoleBoxes = holesList;
+      const now = Date.now();
+      recentHoleCenters = recentHoleCenters.filter(item => now - item.ts < 3500);
+
+      holesList.forEach(d => {
+        const [bx1, by1, bx2, by2] = d.bbox;
+        const cx = (bx1 + bx2) / 2;
+        const cy = (by1 + by2) / 2;
+
+        const isDup = recentHoleCenters.some(h => Math.hypot(h.cx - cx, h.cy - cy) < 60);
+        if (isDup) return;
+
+        recentHoleCenters.push({ cx, cy, ts: now });
+        const holePicDataUrl = cropRegionPic(bx1, by1, bx2, by2, 18);
+
+        totalHoles++;
+        if (d.severity === "Critical") criticalHoles++;
+        document.getElementById("totalCount").textContent = String(totalHoles);
+        document.getElementById("criticalSub").textContent = `Critical: ${criticalHoles}`;
+        document.getElementById("holesBadge").textContent = `${totalHoles} Saved`;
+
+        const healthEl = document.getElementById("roadHealth");
+        healthEl.textContent = criticalHoles > 3 ? "Poor" : "Moderate";
+        healthEl.className = criticalHoles > 3 ? "text-2xl font-bold text-rose-400 mt-1" : "text-2xl font-bold text-amber-400 mt-1";
+
+        const color = d.severity === "Critical" ? "#f43f5e" : "#f59e0b";
+        L.circleMarker([coords.lat, coords.lng], { radius: 6, color }).addTo(map);
+
+        const card = document.createElement("div");
+        card.className = "p-2.5 rounded-lg bg-slate-900 border border-slate-800 flex gap-3 items-center";
+        card.innerHTML = `
+          <img src="${holePicDataUrl}" alt="hole pic" class="w-20 h-14 object-cover rounded-md border border-slate-700 shrink-0" />
+          <div class="min-w-0 flex-1">
+            <p class="font-medium text-white truncate">${d.label} <span class="text-xs text-rose-400">[${d.severity}]</span></p>
+            <p class="text-xs text-slate-400">${d.confidence}% • ${mode === "video" ? formatVideoTime(video.currentTime) : "Live"}</p>
+            <p class="text-[11px] text-slate-500 truncate">${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)}</p>
+          </div>
+        `;
+        if (logList.querySelector("p.text-slate-500")) logList.innerHTML = "";
+        logList.prepend(card);
+      });
+    }
+
+    async function runDetection(forceSingleFrame = false) {
+      if (busy || video.readyState < 2) return;
+      if (!forceSingleFrame && (!scanning || (mode === "video" && (video.paused || video.ended)))) return;
+
+      syncCaptureSize();
+      busy = true;
+      capCtx.drawImage(video, 0, 0, capture.width, capture.height);
+
+      capture.toBlob(async blob => {
+        if (!blob) { busy = false; return; }
+        const fd = new FormData();
+        fd.append("file", blob, "frame.jpg");
+        try {
+          const res = await fetch("/api/detect", { method: "POST", body: fd });
+          const data = await res.json();
+
+          const peopleList = Array.isArray(data.people) ? data.people : [];
+          const signsList = Array.isArray(data.traffic_signs) ? data.traffic_signs : [];
+          const holesList = Array.isArray(data.detections) ? data.detections : [];
+
+          activeSignBoxes = signsList;
+          totalSigns += signsList.length;
+          document.getElementById("totalSignsCount").textContent = String(totalSigns);
+
+          processAndSavePeople(peopleList);
+          processAndSaveHoles(holesList);
+          updateActivityMeter(false);
+
+          if (data.error) {
+            apiDebug.textContent = `Note: ${data.error}`;
+            apiDebug.className = "text-xs text-amber-400";
+          } else {
+            apiDebug.textContent = `Counted Bande: ${lockedPeople.length} | Holes: ${totalHoles}`;
+            apiDebug.className = "text-xs text-emerald-400";
+          }
+        } catch (err) {
+          apiDebug.textContent = `Network Err: ${err.message}`;
+          apiDebug.className = "text-xs text-rose-400";
+        } finally {
+          busy = false;
+        }
+      }, "image/jpeg", 0.88);
+    }
+
+    function getRenderedVideoRect() {
+      const boxW = stageBox.clientWidth;
+      const boxH = stageBox.clientHeight;
+      const vidW = capture.width || 1280;
+      const vidH = capture.height || 720;
+      const vidRatio = vidW / vidH;
+      const boxRatio = boxW / boxH;
+
+      let drawW = boxW, drawH = boxH, offsetX = 0, offsetY = 0;
+      if (vidRatio > boxRatio) {
+        drawH = boxW / vidRatio;
+        offsetY = (boxH - drawH) / 2;
+      } else {
+        drawW = boxH * vidRatio;
+        offsetX = (boxW - drawW) / 2;
+      }
+      return { boxW, boxH, drawW, drawH, offsetX, offsetY, vidW, vidH };
+    }
+
+    function drawOverlayLoop(ts) {
+      const rect = getRenderedVideoRect();
+      if (overlay.width !== rect.boxW || overlay.height !== rect.boxH) {
+        overlay.width = rect.boxW;
+        overlay.height = rect.boxH;
+      }
+      ctx.clearRect(0, 0, overlay.width, overlay.height);
+
+      const scaleX = rect.drawW / rect.vidW;
+      const scaleY = rect.drawH / rect.vidH;
+
+      if (activePeopleBoxes.length > 0 && ts - lastCursorSwitch > 600) {
+        cursorTargetIdx = (cursorTargetIdx + 1) % activePeopleBoxes.length;
+        lastCursorSwitch = ts;
+      }
+
+      activePeopleBoxes.forEach((p, idx) => {
+        const [bx1, by1, bx2, by2] = p.bbox;
+        const x1 = rect.offsetX + bx1 * scaleX;
+        const y1 = rect.offsetY + by1 * scaleY;
+        const x2 = rect.offsetX + bx2 * scaleX;
+        const y2 = rect.offsetY + by2 * scaleY;
+        const isFocused = idx === (cursorTargetIdx % activePeopleBoxes.length);
+
+        ctx.strokeStyle = isFocused ? "#22d3ee" : "#38bdf8";
+        ctx.lineWidth = isFocused ? 3.5 : 2;
+        ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+
+        const tag = `Banda #${p.displayNum}`;
+        ctx.font = "bold 12px sans-serif";
+        const tw = ctx.measureText(tag).width + 12;
+        ctx.fillStyle = isFocused ? "#0891b2" : "#0284c7";
+        ctx.fillRect(x1, Math.max(0, y1 - 22), tw, 20);
+        ctx.fillStyle = "#ffffff";
+        ctx.fillText(tag, x1 + 6, Math.max(14, y1 - 8));
+
+        if (isFocused) {
+          const tx = (x1 + x2) / 2;
+          const ty = (y1 + y2) / 2;
+          if (!cursorPos.initialized) {
+            cursorPos.x = tx; cursorPos.y = ty; cursorPos.initialized = true;
+          } else {
+            cursorPos.x += (tx - cursorPos.x) * 0.25;
+            cursorPos.y += (ty - cursorPos.y) * 0.25;
+          }
+        }
+      });
+
+      if (activePeopleBoxes.length > 0 && cursorPos.initialized) {
+        const { x: cx, y: cy } = cursorPos;
+        ctx.save();
+        ctx.strokeStyle = "#facc15";
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 14, 0, Math.PI * 2);
+        ctx.moveTo(cx - 20, cy); ctx.lineTo(cx + 20, cy);
+        ctx.moveTo(cx, cy - 20); ctx.lineTo(cx, cy + 20);
+        ctx.stroke();
+        ctx.fillStyle = "#facc15";
+        ctx.beginPath();
+        ctx.arc(cx, cy, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      activeSignBoxes.forEach(s => {
+        const [bx1, by1, bx2, by2] = s.bbox;
+        const x1 = rect.offsetX + bx1 * scaleX;
+        const y1 = rect.offsetY + by1 * scaleY;
+        const x2 = rect.offsetX + bx2 * scaleX;
+        const y2 = rect.offsetY + by2 * scaleY;
+        ctx.strokeStyle = "#fde047";
+        ctx.lineWidth = 2.5;
+        ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+
+        const tag = `SIGN: ${String(s.label).toUpperCase()}`;
+        ctx.font = "bold 11px sans-serif";
+        const tw = ctx.measureText(tag).width + 10;
+        ctx.fillStyle = "#ca8a04";
+        ctx.fillRect(x1, Math.max(0, y1 - 20), tw, 18);
+        ctx.fillStyle = "#fff";
+        ctx.fillText(tag, x1 + 5, Math.max(13, y1 - 7));
+      });
+
+      activeHoleBoxes.forEach(d => {
+        const [bx1, by1, bx2, by2] = d.bbox;
+        const x1 = rect.offsetX + bx1 * scaleX;
+        const y1 = rect.offsetY + by1 * scaleY;
+        const x2 = rect.offsetX + bx2 * scaleX;
+        const y2 = rect.offsetY + by2 * scaleY;
+        const color = d.severity === "Critical" ? "#f43f5e" : "#f59e0b";
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 3;
+        ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+
+        const tag = `${String(d.label).toUpperCase()} • ${d.confidence}%`;
+        ctx.font = "bold 12px sans-serif";
+        const tw = ctx.measureText(tag).width + 12;
+        ctx.fillStyle = color;
+        ctx.fillRect(x1, Math.max(0, y1 - 22), tw, 20);
+        ctx.fillStyle = "#fff";
+        ctx.fillText(tag, x1 + 6, Math.max(14, y1 - 8));
+      });
+
+      requestAnimationFrame(drawOverlayLoop);
+    }
+
+    requestAnimationFrame(drawOverlayLoop);
+  </script>
+</body>
+</html>
